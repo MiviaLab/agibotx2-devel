@@ -110,3 +110,93 @@ Firmware updates wipe the system but keep `/home/agi`:
 | `/home/agi/agibotx2-students` | agi's working clone of the students' repository: edit, commit and push here |
 | `/home/agi/studenti/firmware` | firmware `aimdk_msgs` and URDF, refreshed by `setup-studenti.sh` |
 | `/home/agi/studenti/{config,secrets,sshd-keys,bin,build}` | DDS/env config, password hash, SSH host keys, installed scripts |
+
+---
+
+## Voice agent (soc2)
+
+The robot has three computers: soc0 (10.0.1.40, motion control), soc1 (10.0.1.41, this Orin,
+with the containers) and soc2 (10.0.1.42, interaction). On soc2 the AgiBot voice agent
+(`aima-agent-app`, process `agent`) runs the voice assistant: it listens to the microphones for
+the wake words (default `你好灵犀` / `灵犀灵犀`), does speech recognition and dialogue, and serves the
+`PlayTts` and `PlayMediaFile` services. The raw microphone audio (`/aima/hal/audio/capture`)
+comes from a separate process, `hal_audio`.
+
+### Agent run mode
+
+The mode is set with the `SetAgentPropertiesRequest` service, property `AGENT_PROPERTY_RUN_MODE`
+(`key: 2`). The agent saves it in `/agibot/data/var/agent/agent_config.yaml` on soc2
+(`run_mode`), so it survives reboots. The commands run on soc1 as `agi`, on the host or in
+`aimdk-dev`, after this setup (the `export` is needed only on the host):
+
+```bash
+export FASTRTPS_DEFAULT_PROFILES_FILE=/home/agi/.aima/env/ros_dds_configuration.xml
+source /opt/ros/humble/setup.bash && source ~/aimdk/install/setup.bash
+SRV=/aimdk_5Fmsgs/srv/SetAgentPropertiesRequest; TYPE=aimdk_msgs/srv/SetAgentPropertiesRequest
+```
+
+#### Set `only_voice`
+
+No dialogue: the agent only provides denoised audio.
+
+```bash
+ros2 service call $SRV $TYPE "{contents: {properties: [{key: {value: 2}, value: 'only_voice'}]}}"
+```
+
+#### Restore `normal` (factory default)
+
+Full voice assistant.
+
+```bash
+ros2 service call $SRV $TYPE "{contents: {properties: [{key: {value: 2}, value: 'normal'}]}}"
+```
+
+#### Check the mode
+
+A successful change prints `SetRunMode run_mode_:<old> to: <new>` in the agent log on soc2
+(1 = normal, 2 = only_voice).
+
+```bash
+ssh agi@10.0.1.42 'grep -aE "SetAgentProperties key|Invalid run mode|SetRunMode" /agibot/data/log/latest/agent/agent.log | tail -3'
+```
+
+### Agent disabled at boot (current setting)
+
+Even in `only_voice` the agent reacts to the wake word by interrupting the robot's motion.
+It is therefore **not started at boot**: on soc2 the line `- agent` in the
+`default_apps` list of `/agibot/software/entry/cfg/run_agibot.yaml` is commented out (backup:
+`run_agibot.yaml.orig-before-agent-disable` in the same folder). The state machine does not start
+it either. Without the agent the microphone (`hal_audio`) and the rest work; `PlayTts` and
+`PlayMediaFile` do not.
+
+All commands below run on soc2 (`ssh agi@10.0.1.42`).
+
+#### Disable the agent at boot
+
+Redo this after every firmware update, which restores the original file. It backs up the file,
+comments out the line and stops the agent at once, without rebooting. The `grep` must show
+`# - agent`.
+
+```bash
+F=/agibot/software/entry/cfg/run_agibot.yaml
+sudo cp -a $F $F.orig-before-agent-disable
+sudo sed -i 's|^    - agent$|    # - agent|' $F
+grep -n -- "- agent" $F
+aima em stop-app agent
+```
+
+#### Re-enable the agent at boot
+
+Restore the original file, then reboot the robot.
+
+```bash
+F=/agibot/software/entry/cfg/run_agibot.yaml
+sudo cp -a $F.orig-before-agent-disable $F
+```
+
+#### Start or stop the agent until the next reboot
+
+```bash
+aima em start-app agent
+aima em stop-app agent
+```
